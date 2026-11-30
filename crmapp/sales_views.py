@@ -2625,20 +2625,54 @@ def fr_leads_export(request):
 
 ######################################## Lead Data Api #####################################
 
+import hmac
+from functools import wraps
 
+from django.db.models import Prefetch
 from django.http import JsonResponse
-from django.core.paginator import Paginator
 from django.utils.dateparse import parse_date
 from django.views.decorators.http import require_GET
 
-from .models import LeadTable
+from .models import LeadTable, SalesInfoTable
+
+LEADS_API_KEY = "FOXn1VBL4i6FgtR178lz9vIwqY8JQYGcCpaC0eHWklI"
+
+
+def api_key_required(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        expected_key = LEADS_API_KEY
+        if expected_key == "PASTE_YOUR_GENERATED_KEY_HERE":
+            expected_key = None
+        if not expected_key:
+            return JsonResponse({
+                "success": False,
+                "message": "API authentication is not configured on the server."
+            }, status=500)
+
+        provided_key = request.headers.get("X-API-KEY")
+        if not provided_key:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                provided_key = auth_header[len("Bearer "):].strip()
+
+        if not provided_key or not hmac.compare_digest(
+            provided_key.encode(), expected_key.encode()
+        ):
+            return JsonResponse({
+                "success": False,
+                "message": "Unauthorized. A valid API key is required."
+            }, status=401)
+
+        return view_func(request, *args, **kwargs)
+    return _wrapped
 
 
 @require_GET
+@api_key_required
 def leads_api(request):
     start_date = request.GET.get("start_date")
     end_date = request.GET.get("end_date")
-    page = request.GET.get("page", "1")
 
     # Validate required dates
     if not start_date or not end_date:
@@ -2662,29 +2696,23 @@ def leads_api(request):
             "message": "start_date cannot be after end_date."
         }, status=400)
 
-    try:
-        page_number = int(page)
-        if page_number < 1:
-            raise ValueError
-    except (TypeError, ValueError):
-        return JsonResponse({
-            "success": False,
-            "message": "page must be a positive integer."
-        }, status=400)
-
-    # Filter by lead registration date (inclusive)
+    # Filter by lead registration date (inclusive) - all records, no page limit.
+    # Sales rows are prefetched in one query instead of one query per lead.
     leads = LeadTable.objects.filter(
         lead_date__range=(start, end)
-    ).order_by("id")
-
-    paginator = Paginator(leads, 10)
-    page_obj = paginator.get_page(page_number)
+    ).order_by("id").prefetch_related(
+        Prefetch(
+            "lead_table",
+            queryset=SalesInfoTable.objects.order_by("-id"),
+        )
+    )
 
     results = []
 
-    for lead in page_obj.object_list:
-        # Fetch the related sales details, if available
-        sale = lead.lead_table.order_by("-id").first()
+    for lead in leads:
+        # Latest related sales details, if available
+        sales = list(lead.lead_table.all())
+        sale = sales[0] if sales else None
 
         results.append({
             "Unique Id": lead.dialer_lead_id or str(lead.id),
@@ -2772,15 +2800,11 @@ def leads_api(request):
     return JsonResponse({
         "success": True,
         "count": len(results),
-        "total_records": paginator.count,
-        "total_pages": paginator.num_pages,
-        "current_page": page_obj.number,
-        "page_size": 10,
+        "total_records": len(results),
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
         "data": results,
     }, status=200)
-
 
 ########################################### netcore Api  ###########################
 import hmac
