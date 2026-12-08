@@ -3103,3 +3103,351 @@ def alpha_call_webhook(request):
             "success": False,
             "message": str(e)
         }, status=500)
+
+
+########################### CDR_REPORT API ############################################
+
+import hmac
+from datetime import datetime, time
+from functools import wraps
+
+from django.conf import settings
+from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
+from django.views.decorators.http import require_GET
+
+from .models import CDRReport
+
+
+CDR_API_KEY = "mtCKNyTwuoM_Bg6bj9hdfYEBWVvWvn2L4XqxzshdbM8"
+
+
+def cdr_api_key_required(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        expected_key = CDR_API_KEY
+        if not expected_key or expected_key == "PASTE_YOUR_GENERATED_KEY_HERE":
+            return JsonResponse({
+                "success": False,
+                "message": "API authentication is not configured on the server."
+            }, status=500)
+
+        provided_key = request.headers.get("X-API-KEY")
+        if not provided_key:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                provided_key = auth_header[len("Bearer "):].strip()
+
+        if not provided_key or not hmac.compare_digest(
+            provided_key.encode(), expected_key.encode()
+        ):
+            return JsonResponse({
+                "success": False,
+                "message": "Unauthorized. A valid API key is required."
+            }, status=401)
+
+        return view_func(request, *args, **kwargs)
+    return _wrapped
+
+
+def _parse_value(value, end_of_day=False):
+    """
+    Accepts 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.
+    Returns (datetime, has_time) or (None, False) if invalid.
+    """
+    value = value.strip().replace("T", " ")
+    dt = parse_datetime(value)
+    has_time = dt is not None
+    if dt is None:
+        d = parse_date(value)
+        if d is None:
+            return None, False
+        dt = datetime.combine(d, time.max if end_of_day else time.min)
+    if settings.USE_TZ and timezone.is_naive(dt):
+        dt = timezone.make_aware(dt)
+    return dt, has_time
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+@require_GET
+@cdr_api_key_required
+def cdr_api(request):
+    start_param = request.GET.get("start_date")
+    end_param = request.GET.get("end_date")
+
+    if not start_param or not end_param:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date and end_date are required. "
+                       "Format: YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"
+        }, status=400)
+
+    start, start_has_time = _parse_value(start_param)
+    end, end_has_time = _parse_value(end_param, end_of_day=True)
+
+    if not start or not end:
+        return JsonResponse({
+            "success": False,
+            "message": "Invalid format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS."
+        }, status=400)
+
+    if start > end:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date cannot be after end_date."
+        }, status=400)
+
+    # Filter on call start_time (inclusive). Dates only -> full days.
+    records = CDRReport.objects.filter(
+        start_time__gte=start,
+        start_time__lte=end,
+    ).order_by("start_time", "id")
+
+    # No limit: return every matching record
+    results = []
+    for r in records.iterator(chunk_size=2000):
+        results.append({
+            "Id": r.id,
+            "Unique Id": r.uniqueid,
+            "N Unique Id": r.nuniqueid,
+            "Lead Id": r.lead_id,
+            "Agent": r.agent,
+            "Phone Number": r.phone_number,
+            "Call Date": _iso(r.call_date),
+            "Call Status": r.call_status,
+            "Start Time": _iso(r.start_time),
+            "End Time": _iso(r.end_time),
+            "Length In Sec": r.length_in_sec,
+            "Length In Min": r.length_in_min,
+            "Campaign Id": r.campaign_id,
+            "Term Reason": r.term_reason,
+            "Report Date Start": _iso(r.report_date_start),
+            "Report Date End": _iso(r.report_date_end),
+            "Pulled At": _iso(r.pulled_at),
+        })
+
+    return JsonResponse({
+        "success": True,
+        "count": len(results),
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "data": results,
+    }, status=200)
+
+
+######################### CallyzerCallLog Api ######################
+
+import hmac
+from functools import wraps
+
+from django.http import JsonResponse
+from django.utils.dateparse import parse_date
+from django.views.decorators.http import require_GET
+
+from .models import CallyzerCallLog
+
+
+CALLYZER_API_KEY = "1Rrx2QDL-qEwdtT6MVzGQOKDcgSrWX4fUh3Im02mcSw"
+
+
+def callyzer_api_key_required(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        expected_key = CALLYZER_API_KEY
+        if not expected_key or expected_key == "PASTE_YOUR_GENERATED_KEY_HERE":
+            return JsonResponse({
+                "success": False,
+                "message": "API authentication is not configured on the server."
+            }, status=500)
+
+        provided_key = request.headers.get("X-API-KEY")
+        if not provided_key:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                provided_key = auth_header[len("Bearer "):].strip()
+
+        if not provided_key or not hmac.compare_digest(
+            provided_key.encode(), expected_key.encode()
+        ):
+            return JsonResponse({
+                "success": False,
+                "message": "Unauthorized. A valid API key is required."
+            }, status=401)
+
+        return view_func(request, *args, **kwargs)
+    return _wrapped
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+@require_GET
+@callyzer_api_key_required
+def callyzer_api(request):
+    start_date = request.GET.get("start_date")
+    end_date = request.GET.get("end_date")
+
+    if not start_date or not end_date:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date and end_date are required. Format: YYYY-MM-DD"
+        }, status=400)
+
+    start = parse_date(start_date)
+    end = parse_date(end_date)
+
+    if not start or not end:
+        return JsonResponse({
+            "success": False,
+            "message": "Invalid date format. Use YYYY-MM-DD."
+        }, status=400)
+
+    if start > end:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date cannot be after end_date."
+        }, status=400)
+
+    # Filter by call_date (inclusive) - no limit, all matching records
+    calls = CallyzerCallLog.objects.filter(
+        call_date__range=(start, end)
+    ).order_by("call_date", "call_time", "id")
+
+    results = []
+    for c in calls.iterator(chunk_size=2000):
+        results.append({
+            "Id": c.id,
+            "Call Id": c.call_id,
+            "Emp Name": c.emp_name,
+            "Emp Code": c.emp_code,
+            "Emp Number": c.emp_number,
+            "Client Name": c.client_name,
+            "Client Number": c.client_number,
+            "Duration": c.duration,
+            "Call Type": c.call_type,
+            "Call Date": _iso(c.call_date),
+            "Call Time": _iso(c.call_time),
+            "Note": c.note,
+            "Call Recording URL": c.call_recording_url,
+            "CRM Status": c.crm_status,
+            "Reminder Date": _iso(c.reminder_date),
+            "Reminder Time": _iso(c.reminder_time),
+            "Synced At": _iso(c.synced_at),
+            "Modified At": _iso(c.modified_at),
+            "Created At": _iso(c.created_at),
+        })
+
+    return JsonResponse({
+        "success": True,
+        "count": len(results),
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "data": results,
+    }, status=200)
+
+
+################  alpha_api #########################
+
+import hmac
+from functools import wraps
+
+from django.http import JsonResponse
+from django.utils.dateparse import parse_date
+from django.views.decorators.http import require_GET
+
+from .models import AlphaCallWebhook
+
+
+ALPHA_API_KEY = "iNQQsTds9bi90rcQzwVsYRtB_QzbdELUQc6mnNBIGYs"
+
+
+def alpha_api_key_required(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        expected_key = ALPHA_API_KEY
+        if not expected_key or expected_key == "PASTE_YOUR_GENERATED_KEY_HERE":
+            return JsonResponse({
+                "success": False,
+                "message": "API authentication is not configured on the server."
+            }, status=500)
+
+        provided_key = request.headers.get("X-API-KEY")
+        if not provided_key:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                provided_key = auth_header[len("Bearer "):].strip()
+
+        if not provided_key or not hmac.compare_digest(
+            provided_key.encode(), expected_key.encode()
+        ):
+            return JsonResponse({
+                "success": False,
+                "message": "Unauthorized. A valid API key is required."
+            }, status=401)
+
+        return view_func(request, *args, **kwargs)
+    return _wrapped
+
+
+@require_GET
+@alpha_api_key_required
+def alpha_api(request):
+    start_date = request.GET.get("start_date")
+    end_date = request.GET.get("end_date")
+
+    if not start_date or not end_date:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date and end_date are required. Format: YYYY-MM-DD"
+        }, status=400)
+
+    start = parse_date(start_date)
+    end = parse_date(end_date)
+
+    if not start or not end:
+        return JsonResponse({
+            "success": False,
+            "message": "Invalid date format. Use YYYY-MM-DD."
+        }, status=400)
+
+    if start > end:
+        return JsonResponse({
+            "success": False,
+            "message": "start_date cannot be after end_date."
+        }, status=400)
+
+    # Filter by the date the call record was received (created_at, inclusive).
+    # No limit - all matching records are returned.
+    calls = AlphaCallWebhook.objects.filter(
+        created_at__date__range=(start, end)
+    ).order_by("created_at", "id")
+
+    results = []
+    for c in calls.iterator(chunk_size=2000):
+        results.append({
+            "Id": c.id,
+            "UID": c.uid,
+            "Agent": c.agent,
+            "Phone Number": c.phone_number,
+            "Call Start Time": c.call_start_time,
+            "Call Connect Time": c.call_connect_time,
+            "Call End Time": c.call_end_time,
+            "Call Type": c.call_type,
+            "Duration": c.duration,
+            "Queue Id": c.queue_id,
+            "Dialer Disposition": c.dialer_disposition,
+            "Created At": c.created_at.isoformat() if c.created_at else None,
+        })
+
+    return JsonResponse({
+        "success": True,
+        "count": len(results),
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "data": results,
+    }, status=200)

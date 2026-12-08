@@ -120,5 +120,12 @@ urlpatterns = [
     path("api/leads/push-netcore/",sales_views.push_leads_to_netcore,name="push_leads_to_netcore"),
     ## Alpha Api ##
     path('api/alpha-call-webhook/', sales_views.alpha_call_webhook, name='alpha_call_webhook'),
+    #CDR_API_REPORT
+    path('cdr-api/', sales_views.cdr_api, name='cdr_api'),
+    #CallyzerCallLog_Api
+    path('callyzer-api/', sales_views.callyzer_api, name='callyzer_api'),
+    ## AlphaApi
+    path('alpha-api/', sales_views.alpha_api, name='alpha_api'),
+
 
 ]
